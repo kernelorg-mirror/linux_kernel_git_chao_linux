@@ -3964,6 +3964,20 @@ static inline bool need_inplace_update(struct f2fs_io_info *fio)
 	return f2fs_should_update_inplace(inode, fio);
 }
 
+/*
+ * Caller should hold f2fs_lock_op(), so checkpoint version is stable, record
+ * it for the oldest COW block, see f2fs_has_checkpointed_cow_blocks().
+ */
+static void f2fs_record_atomic_cow_written(struct inode *inode)
+{
+	struct f2fs_inode_info *fi = F2FS_I(inode);
+
+	if (fi->atomic_cow_written)
+		return;
+	fi->atomic_cow_cp_ver = cur_cp_version(F2FS_CKPT(F2FS_I_SB(inode)));
+	fi->atomic_cow_written = true;
+}
+
 int f2fs_do_write_data_page(struct f2fs_io_info *fio)
 {
 	struct folio *folio = fio->folio;
@@ -4089,18 +4103,8 @@ got_it:
 	submitted = true;
 	set_inode_flag(inode, FI_APPEND_WRITE);
 	if (atomic_commit) {
-		struct f2fs_inode_info *fi = F2FS_I(inode);
-
 		folio_clear_f2fs_atomic(folio);
-		/*
-		 * f2fs_lock_op() is held here, so checkpoint version is
-		 * stable, record it for the oldest COW block.
-		 */
-		if (!fi->atomic_cow_written) {
-			fi->atomic_cow_cp_ver =
-				cur_cp_version(F2FS_CKPT(fio->sbi));
-			fi->atomic_cow_written = true;
-		}
+		f2fs_record_atomic_cow_written(inode);
 	}
 out_writepage:
 	f2fs_put_dnode(&dn);
@@ -4142,6 +4146,7 @@ static int f2fs_write_folio_dirty_range(struct folio *folio, int *submitted,
 		struct node_info ni;
 		pgoff_t data_idx = f2fs_folio_lblk(sbi, folio) + i;
 		bool ipu_force = false;
+		bool cow_written;
 		struct f2fs_io_info fio = {
 			.sbi = sbi,
 			.ino = inode->i_ino,
@@ -4247,6 +4252,7 @@ got_it:
 			f2fs_i_compr_blocks_update(inode, fio.compr_blocks - 1, false);
 
 		f2fs_outplace_write_data(&dn, &fio);
+		cow_written = dn.inode != inode;
 		f2fs_put_dnode(&dn);
 		/* The outplace write path failed to submit this block. */
 		if (!fio.submitted) {
@@ -4256,6 +4262,9 @@ got_it:
 		local_submitted++;
 		last_idx = data_idx;
 		set_inode_flag(inode, FI_APPEND_WRITE);
+		/* blocks falling back to original inode are not COW blocks */
+		if (cow_written)
+			f2fs_record_atomic_cow_written(inode);
 		trace_f2fs_do_write_data_page(folio, OPU);
 		continue;
 
