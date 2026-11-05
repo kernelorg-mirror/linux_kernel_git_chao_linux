@@ -4313,8 +4313,8 @@ int f2fs_inplace_write_data(struct f2fs_io_info *fio)
 	/*
 	 * GC may have cached this block in meta cache while its owner was in
 	 * atomic write or before it was donated by F2FS_IOC_MOVE_RANGE, so
-	 * truncate it regardless of fio->meta_gc to avoid that GC migrates
-	 * stale data from meta cache later.
+	 * truncate it regardless of current state of the inode to avoid that
+	 * GC migrates stale data from meta cache later.
 	 */
 	f2fs_truncate_meta_caches(sbi, fio->new_blkaddr, 1);
 
@@ -4486,9 +4486,13 @@ void f2fs_wait_on_block_writeback(struct inode *inode, block_t blkaddr)
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	struct f2fs_cached_block *entry;
 
-	if (!f2fs_meta_inode_gc_required(inode))
-		return;
-
+	/*
+	 * GC may have cached this block in meta cache while its owner
+	 * required meta inode GC, e.g. it was in atomic write, and the
+	 * owner may have left that state before the cached block is
+	 * written back, so check meta cache regardless of current state
+	 * of the inode.
+	 */
 	if (!__is_valid_data_blkaddr(blkaddr))
 		return;
 
@@ -4506,10 +4510,8 @@ void f2fs_wait_on_block_writeback_range(struct inode *inode, block_t blkaddr,
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	block_t i;
 
-	if (f2fs_meta_inode_gc_required(inode)) {
-		for (i = 0; i < len; i++)
-			f2fs_wait_on_block_writeback(inode, blkaddr + i);
-	}
+	for (i = 0; i < len; i++)
+		f2fs_wait_on_block_writeback(inode, blkaddr + i);
 
 	/*
 	 * GC may have cached these blocks in meta cache while their owner

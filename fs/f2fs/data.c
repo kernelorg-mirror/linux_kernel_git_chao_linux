@@ -4030,8 +4030,7 @@ got_it:
 	}
 
 	/* wait for GCed page writeback via generic cache */
-	if (fio->meta_gc)
-		f2fs_wait_on_block_writeback(inode, fio->old_blkaddr);
+	f2fs_wait_on_block_writeback(inode, fio->old_blkaddr);
 
 	/*
 	 * If current allocation needs SSR,
@@ -4145,7 +4144,6 @@ static int f2fs_write_folio_dirty_range(struct folio *folio, int *submitted,
 			.submitted = 0,
 			.compr_blocks = (i == 0) ? compr_blocks : 0,
 			.need_lock = LOCK_DONE,
-			.meta_gc = f2fs_meta_inode_gc_required(inode) ? 1 : 0,
 			.io_type = io_type,
 			.io_wbc = wbc,
 		};
@@ -4210,8 +4208,7 @@ got_it:
 			goto skip_block;
 		}
 
-		if (fio.meta_gc)
-			f2fs_wait_on_block_writeback(inode, fio.old_blkaddr);
+		f2fs_wait_on_block_writeback(inode, fio.old_blkaddr);
 
 		if (ipu_force ||
 		    (__is_valid_data_blkaddr(fio.old_blkaddr) &&
@@ -4382,7 +4379,6 @@ int f2fs_write_single_data_page(struct folio *folio, int *submitted,
 		.submitted = 0,
 		.compr_blocks = compr_blocks,
 		.need_lock = compr_blocks ? LOCK_DONE : LOCK_RETRY,
-		.meta_gc = f2fs_meta_inode_gc_required(inode) ? 1 : 0,
 		.io_type = io_type,
 		.io_wbc = wbc,
 		.bio = bio,
