@@ -624,6 +624,22 @@ err_out:
 	return err;
 }
 
+/*
+ * The directory has been changed and only the dirsync checkpoint failed.
+ * The VFS takes the error to mean that nothing happened and skips d_move(),
+ * d_exchange(), d_delete() and S_DEAD, so unhash the dentries that no longer
+ * match the directory and let the next lookup rebuild them from it.
+ */
+static void f2fs_drop_stale_dentry(struct dentry *dentry, bool removed)
+{
+	struct inode *inode = d_inode(dentry);
+
+	/* don't allow new entries in a removed directory, as VFS does */
+	if (removed && inode && S_ISDIR(inode->i_mode))
+		inode->i_flags |= S_DEAD;
+	d_drop(dentry);
+}
+
 static int f2fs_unlink(struct inode *dir, struct dentry *dentry)
 {
 	int err;
@@ -642,8 +658,11 @@ static int f2fs_unlink(struct inode *dir, struct dentry *dentry)
 	if (IS_ENABLED(CONFIG_UNICODE) && IS_CASEFOLDED(dir))
 		d_invalidate(dentry);
 
-	if (IS_DIRSYNC(dir))
+	if (IS_DIRSYNC(dir)) {
 		err = f2fs_sync_fs(F2FS_I_SB(dir)->sb, 1);
+		if (err)
+			f2fs_drop_stale_dentry(dentry, true);
+	}
 out:
 	trace_f2fs_unlink_exit(d_inode(dentry), err);
 	return err;
@@ -1152,8 +1171,11 @@ static int f2fs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 
 	if (IS_DIRSYNC(old_dir) || IS_DIRSYNC(new_dir)) {
 		err = f2fs_sync_fs(sbi->sb, 1);
-		if (err)
+		if (err) {
+			f2fs_drop_stale_dentry(old_dentry, false);
+			f2fs_drop_stale_dentry(new_dentry, true);
 			return err;
+		}
 	}
 
 	f2fs_update_time(sbi, REQ_TIME);
@@ -1324,8 +1346,11 @@ static int f2fs_cross_rename(struct inode *old_dir, struct dentry *old_dentry,
 
 	if (IS_DIRSYNC(old_dir) || IS_DIRSYNC(new_dir)) {
 		err = f2fs_sync_fs(sbi->sb, 1);
-		if (err)
+		if (err) {
+			f2fs_drop_stale_dentry(old_dentry, false);
+			f2fs_drop_stale_dentry(new_dentry, false);
 			return err;
+		}
 	}
 
 	f2fs_update_time(sbi, REQ_TIME);
