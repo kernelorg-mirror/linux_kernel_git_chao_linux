@@ -1275,6 +1275,43 @@ void cgroup_writeback_umount(struct super_block *sb)
 	cgroup_writeback_drain(sb);
 }
 
+/**
+ * cgroup_writeback_wait_switches - wait for in-flight inode wb switches on @sb
+ * @sb: target super_block
+ * @timeout: maximum time to wait in jiffies
+ *
+ * An inode wb switch holds a reference of the inode until the switch is
+ * completed by the worker, which may prevent the inode from being evicted,
+ * e.g. inodes attached to an offlined cgwb are switched asynchronously by
+ * cleanup_offline_cgwbs_workfn().  Wait for in-flight inode wb switches on
+ * @sb to complete so that their inode references are dropped.
+ *
+ * Unlike cgroup_writeback_umount(), @sb is still active and new switches can
+ * start concurrently, so the wait is killable, freezable, and bounded by
+ * @timeout to avoid livelocking or blocking the task freezer.
+ *
+ * Return: 1 if waited for in-flight switches, 0 if no switches were in flight,
+ * or -ERESTARTSYS if interrupted by a fatal signal.
+ */
+int cgroup_writeback_wait_switches(struct super_block *sb,
+				   unsigned long timeout)
+{
+	long ret;
+
+	might_sleep();
+
+	if (!(sb->s_bdi->capabilities & BDI_CAP_WRITEBACK) ||
+	    !atomic_read(&sb->s_isw_nr_in_flight))
+		return 0;
+
+	ret = ___wait_var_event(&sb->s_isw_nr_in_flight,
+				___wait_cond_timeout(
+					!atomic_read(&sb->s_isw_nr_in_flight)),
+				(TASK_KILLABLE | TASK_FREEZABLE), 0, timeout,
+				__ret = schedule_timeout(__ret));
+	return ret < 0 ? ret : 1;
+}
+
 static int __init cgroup_writeback_init(void)
 {
 	isw_wq = alloc_workqueue("inode_switch_wbs", WQ_PERCPU, 0);
