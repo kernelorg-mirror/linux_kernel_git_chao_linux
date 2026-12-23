@@ -3586,6 +3586,29 @@ static void f2fs_update_quota_file_flags(struct inode *inode,
 	f2fs_mark_inode_dirty_sync(inode, false);
 }
 
+/*
+ * F2FS_DIRTY_QDATA is accounted according to S_NOQUOTA, so data GC must not
+ * dirty pages of a quota file while S_NOQUOTA is being changed.
+ *
+ * i_gc_rwsem can not be held across dquot_quota_{on,off}(), since they take
+ * inode_lock, which nests outside i_gc_rwsem. So only use it to wait for the
+ * in-flight migration, later ones will see the flag and skip the inode.
+ */
+static void f2fs_quota_block_gc(struct inode *inode)
+{
+	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	set_inode_flag(inode, FI_QUOTA_SWITCHING);
+	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+}
+
+static void f2fs_quota_unblock_gc(struct inode *inode)
+{
+	/* once GC sees the flag is cleared, it should see stable S_NOQUOTA */
+	f2fs_down_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+	clear_inode_flag(inode, FI_QUOTA_SWITCHING);
+	f2fs_up_write(&F2FS_I(inode)->i_gc_rwsem[WRITE]);
+}
+
 static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 							const struct path *path)
 {
@@ -3642,6 +3665,8 @@ static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 	}
 	inode_unlock(inode);
 
+	f2fs_quota_block_gc(inode);
+
 	err = f2fs_quota_convert_inline(inode);
 	if (err)
 		goto out_restore;
@@ -3656,6 +3681,8 @@ static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 
 	err = dquot_quota_on(sb, type, format_id, path);
 out_restore:
+	f2fs_quota_unblock_gc(inode);
+
 	/* it may be changed by chattr before S_NOQUOTA is set */
 	inode_lock(inode);
 	f2fs_update_quota_file_flags(inode, err ? old_flags :
@@ -3678,7 +3705,9 @@ static int __f2fs_quota_off(struct super_block *sb, int type)
 	if (err)
 		goto out_put;
 
+	f2fs_quota_block_gc(inode);
 	err = dquot_quota_off(sb, type);
+	f2fs_quota_unblock_gc(inode);
 	if (err || f2fs_sb_has_quota_ino(F2FS_SB(sb)))
 		goto out_put;
 
