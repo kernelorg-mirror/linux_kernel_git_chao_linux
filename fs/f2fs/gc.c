@@ -1820,6 +1820,15 @@ next_step:
 				}
 				locked = true;
 
+				/* paired with f2fs_quota_block_gc() */
+				if (is_inode_flag_set(inode,
+						FI_QUOTA_SWITCHING)) {
+					sbi->skipped_gc_rwsem++;
+					f2fs_up_write(&fi->i_gc_rwsem[READ]);
+					f2fs_up_write(&fi->i_gc_rwsem[WRITE]);
+					continue;
+				}
+
 				/* wait for all inflight aio data */
 				inode_dio_wait(inode);
 			}
