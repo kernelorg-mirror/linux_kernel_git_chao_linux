@@ -6554,6 +6554,21 @@ void f2fs_destroy_bio_entry_cache(void)
 	kmem_cache_destroy(bio_entry_slab);
 }
 
+/*
+ * Return %true if there is metadata which fdatasync() needs to persist, the
+ * conditions should be the same as the ones in f2fs_do_sync_file().
+ */
+static bool f2fs_inode_datasync_dirty(struct inode *inode)
+{
+	/* block address in dnode may not be persisted */
+	if (is_inode_flag_set(inode, FI_APPEND_WRITE) ||
+	    f2fs_exist_written_data(F2FS_I_SB(inode), inode->i_ino, APPEND_INO))
+		return true;
+
+	/* inode metadata, e.g. i_size, is not persisted */
+	return !f2fs_skip_inode_update(inode, 1);
+}
+
 static int f2fs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 			    unsigned int flags, struct iomap *iomap,
 			    struct iomap *srcmap)
@@ -6638,7 +6653,13 @@ static int f2fs_iomap_begin(struct inode *inode, loff_t offset, loff_t length,
 
 	if (map.m_flags & F2FS_MAP_NEW)
 		iomap->flags |= IOMAP_F_NEW;
-	if ((inode_state_read_once(inode) & I_DIRTY_DATASYNC) ||
+
+	/*
+	 * Let iomap call generic_write_sync() for O_DSYNC write, rather than
+	 * treating it as a pure overwrite, if there is dirty metadata.
+	 */
+	if ((dio_write && iocb_is_dsync(dio_write->iocb) &&
+	     f2fs_inode_datasync_dirty(inode)) ||
 	    offset + length > i_size_read(inode))
 		iomap->flags |= IOMAP_F_DIRTY;
 
