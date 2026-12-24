@@ -5954,6 +5954,10 @@ static int f2fs_dio_write_end_io(struct kiocb *iocb, ssize_t size, int error,
 	if (error)
 		return error;
 
+	/* fsync() needs it to flush device cache, set it before O_DSYNC sync */
+	if (size)
+		set_inode_flag(inode, FI_UPDATE_WRITE);
+
 	/*
 	 * Update i_size before iomap invalidates the page cache of the
 	 * written range. Otherwise, a read in between zero-fills the blocks
@@ -6097,8 +6101,6 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 
 	if (ret < 0)
 		goto out;
-	if (!do_opu)
-		set_inode_flag(inode, FI_UPDATE_WRITE);
 
 	if (iov_iter_count(from)) {
 		ssize_t ret2;
