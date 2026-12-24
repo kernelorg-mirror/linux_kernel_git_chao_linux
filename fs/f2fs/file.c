@@ -499,7 +499,16 @@ go_write:
 		 */
 		try_to_fix_pino(file);
 		clear_inode_flag(inode, FI_APPEND_WRITE);
-		clear_inode_flag(inode, FI_UPDATE_WRITE);
+
+		/*
+		 * Checkpoint is skipped if there is no dirty metadata, so
+		 * flush device cache for data which was updated in place.
+		 */
+		if (is_inode_flag_set(inode, FI_UPDATE_WRITE) ||
+		    f2fs_exist_written_data(sbi, ino, UPDATE_INO)) {
+			atomic = false;
+			goto flush_out;
+		}
 		goto out;
 	}
 sync_nodes:
