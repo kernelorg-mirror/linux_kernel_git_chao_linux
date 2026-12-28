@@ -3610,6 +3610,12 @@ static int f2fs_quota_on(struct super_block *sb, int type, int format_id,
 
 	inode = d_inode(path->dentry);
 
+	/* it's used as quota file already, maybe for another quota type */
+	if (IS_NOQUOTA(inode)) {
+		err = -EBUSY;
+		goto out;
+	}
+
 	/*
 	 * Make the file immutable before flushing dirty pages, so that no one can
 	 * dirty it while S_NOQUOTA is being changed.
