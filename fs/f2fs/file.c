@@ -3343,6 +3343,13 @@ static int f2fs_defragment_range(struct f2fs_sb_info *sbi,
 	f2fs_balance_fs(sbi, true);
 
 	inode_lock(inode);
+
+	/* the file may be opened readonly, so i_writecount is not increased */
+	if (IS_IMMUTABLE(inode)) {
+		err = -EPERM;
+		goto unlock_out;
+	}
+
 	pg_start = F2FS_BYTES_TO_BLK(sbi, range->start);
 	pg_end = min_t(pgoff_t,
 				F2FS_BYTES_TO_BLK(sbi, range->start + range->len),
