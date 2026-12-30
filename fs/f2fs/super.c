@@ -3308,10 +3308,12 @@ repeat:
 static ssize_t f2fs_quota_write(struct super_block *sb, int type,
 				const char *data, size_t len, loff_t off)
 {
+	struct f2fs_sb_info *sbi = F2FS_SB(sb);
 	struct inode *inode = sb_dqopt(sb)->files[type];
 	struct address_space *mapping = inode->i_mapping;
 	const struct address_space_operations *a_ops = mapping->a_ops;
 	int offset = off & (sb->s_blocksize - 1);
+	loff_t old_size = i_size_read(inode);
 	size_t towrite = len;
 	struct folio *folio;
 	void *fsdata = NULL;
@@ -3329,7 +3331,7 @@ retry:
 				memalloc_retry_wait(GFP_NOFS);
 				goto retry;
 			}
-			set_sbi_flag(F2FS_SB(sb), SBI_QUOTA_NEED_REPAIR);
+			set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
 			break;
 		}
 
@@ -3348,6 +3350,8 @@ retry:
 		return err;
 	inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
 	f2fs_mark_inode_dirty_sync(inode, false);
+	if (i_size_read(inode) != old_size && !f2fs_cp_error(sbi))
+		f2fs_update_inode_cache(inode);
 	return len - towrite;
 }
 
@@ -3748,10 +3752,13 @@ static int f2fs_dquot_acquire(struct dquot *dquot)
 static int f2fs_dquot_release(struct dquot *dquot)
 {
 	struct f2fs_sb_info *sbi = F2FS_SB(dquot->dq_sb);
-	int ret = dquot_release(dquot);
+	int ret;
 
+	f2fs_down_read_nested(&sbi->quota_sem, SINGLE_DEPTH_NESTING);
+	ret = dquot_release(dquot);
 	if (ret < 0)
 		set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
+	f2fs_up_read(&sbi->quota_sem);
 	return ret;
 }
 
@@ -3771,10 +3778,13 @@ static int f2fs_dquot_mark_dquot_dirty(struct dquot *dquot)
 static int f2fs_dquot_commit_info(struct super_block *sb, int type)
 {
 	struct f2fs_sb_info *sbi = F2FS_SB(sb);
-	int ret = dquot_commit_info(sb, type);
+	int ret;
 
+	f2fs_down_read_nested(&sbi->quota_sem, SINGLE_DEPTH_NESTING);
+	ret = dquot_commit_info(sb, type);
 	if (ret < 0)
 		set_sbi_flag(sbi, SBI_QUOTA_NEED_REPAIR);
+	f2fs_up_read(&sbi->quota_sem);
 	return ret;
 }
 

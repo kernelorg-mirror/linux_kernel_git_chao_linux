@@ -1506,14 +1506,13 @@ static bool __need_flush_quota(struct f2fs_sb_info *sbi, bool *cleared)
 	bool ret = false;
 
 	*cleared = false;
-	if (!is_journalled_quota(sbi))
+	if (!is_journalled_quota(sbi) ||
+	    is_sbi_flag_set(sbi, SBI_QUOTA_SKIP_FLUSH))
 		return false;
 
 	if (!f2fs_down_write_trylock(&sbi->quota_sem))
 		return true;
-	if (is_sbi_flag_set(sbi, SBI_QUOTA_SKIP_FLUSH)) {
-		ret = false;
-	} else if (is_sbi_flag_set(sbi, SBI_QUOTA_NEED_REPAIR)) {
+	if (is_sbi_flag_set(sbi, SBI_QUOTA_NEED_REPAIR)) {
 		ret = false;
 	} else if (is_sbi_flag_set(sbi, SBI_QUOTA_NEED_FLUSH)) {
 		clear_sbi_flag(sbi, SBI_QUOTA_NEED_FLUSH);
@@ -1522,29 +1521,6 @@ static bool __need_flush_quota(struct f2fs_sb_info *sbi, bool *cleared)
 	} else if (get_nr_caches(sbi, F2FS_DIRTY_QDATA)) {
 		ret = true;
 	}
-	f2fs_up_write(&sbi->quota_sem);
-	return ret;
-}
-
-/* Like __need_flush_quota(), but don't clear SBI_QUOTA_NEED_FLUSH. */
-static bool __quota_flush_pending(struct f2fs_sb_info *sbi)
-{
-	bool ret = false;
-
-	if (!is_journalled_quota(sbi))
-		return false;
-
-	/* we gave up flushing quota, don't retry */
-	if (is_sbi_flag_set(sbi, SBI_QUOTA_SKIP_FLUSH))
-		return false;
-
-	/* quota is being updated, e.g. by f2fs_dquot_acquire() */
-	if (!f2fs_down_write_trylock(&sbi->quota_sem))
-		return true;
-	if (!is_sbi_flag_set(sbi, SBI_QUOTA_NEED_REPAIR) &&
-	    (is_sbi_flag_set(sbi, SBI_QUOTA_NEED_FLUSH) ||
-	     get_nr_caches(sbi, F2FS_DIRTY_QDATA)))
-		ret = true;
 	f2fs_up_write(&sbi->quota_sem);
 	return ret;
 }
@@ -1565,17 +1541,16 @@ static int block_operations(struct f2fs_sb_info *sbi)
 retry_flush_quotas:
 	f2fs_lock_all(sbi);
 	if (__need_flush_quota(sbi, &cleared)) {
-		bool need_lock = sbi->umount_lock_holder != current;
-
 		if (++cnt > DEFAULT_RETRY_QUOTA_FLUSH_COUNT) {
 			set_sbi_flag(sbi, SBI_QUOTA_SKIP_FLUSH);
 			set_sbi_flag(sbi, SBI_QUOTA_NEED_FLUSH);
 			goto retry_flush_dents;
 		}
+flush_quotas:
 		f2fs_unlock_all(sbi);
 
 		/* don't grab s_umount lock during mount/umount/remount/freeze/quotactl */
-		if (!need_lock) {
+		if (sbi->umount_lock_holder == current) {
 			f2fs_do_quota_sync(sbi->sb, -1);
 		} else if (down_read_trylock(&sbi->sb->s_umount)) {
 			f2fs_do_quota_sync(sbi->sb, -1);
@@ -1604,12 +1579,7 @@ retry_flush_dents:
 	 */
 	f2fs_down_write(&sbi->node_change);
 
-	/*
-	 * F2FS_GET_BLOCK_PRE_AIO allocates blocks w/ node_change only, so it
-	 * may have updated i_blocks and quota since the checks above.
-	 */
-	if (get_nr_caches(sbi, F2FS_DIRTY_IMETA) ||
-	    __quota_flush_pending(sbi)) {
+	if (get_nr_caches(sbi, F2FS_DIRTY_IMETA)) {
 		f2fs_up_write(&sbi->node_change);
 		f2fs_unlock_all(sbi);
 		err = f2fs_sync_inode_meta(sbi);
@@ -1621,6 +1591,25 @@ retry_flush_dents:
 
 retry_flush_nodes:
 	f2fs_down_write(&sbi->node_write);
+
+	/*
+	 * F2FS_GET_BLOCK_PRE_AIO allocates blocks w/ node_change only, and
+	 * quota overwrites take neither cp_rwsem nor node_change while quota
+	 * writeback only takes node_write. Recheck quota after acquiring
+	 * node_write and before checking F2FS_DIRTY_NODES, so any concurrent
+	 * quota update (including quota inode i_size update pushed to node
+	 * cache inside f2fs_quota_write()) is either retried or flushed.
+	 */
+	if (__need_flush_quota(sbi, &cleared)) {
+		if (++cnt > DEFAULT_RETRY_QUOTA_FLUSH_COUNT) {
+			set_sbi_flag(sbi, SBI_QUOTA_SKIP_FLUSH);
+			set_sbi_flag(sbi, SBI_QUOTA_NEED_FLUSH);
+		} else {
+			f2fs_up_write(&sbi->node_write);
+			f2fs_up_write(&sbi->node_change);
+			goto flush_quotas;
+		}
+	}
 
 	if (get_nr_caches(sbi, F2FS_DIRTY_NODES)) {
 		f2fs_up_write(&sbi->node_write);
