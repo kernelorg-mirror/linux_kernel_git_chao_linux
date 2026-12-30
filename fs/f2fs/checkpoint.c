@@ -1501,10 +1501,11 @@ static void __prepare_cp_block(struct f2fs_sb_info *sbi)
 	percpu_counter_set(&sbi->rf_node_block_count, 0);
 }
 
-static bool __need_flush_quota(struct f2fs_sb_info *sbi)
+static bool __need_flush_quota(struct f2fs_sb_info *sbi, bool *cleared)
 {
 	bool ret = false;
 
+	*cleared = false;
 	if (!is_journalled_quota(sbi))
 		return false;
 
@@ -1516,6 +1517,7 @@ static bool __need_flush_quota(struct f2fs_sb_info *sbi)
 		ret = false;
 	} else if (is_sbi_flag_set(sbi, SBI_QUOTA_NEED_FLUSH)) {
 		clear_sbi_flag(sbi, SBI_QUOTA_NEED_FLUSH);
+		*cleared = true;
 		ret = true;
 	} else if (get_nr_caches(sbi, F2FS_DIRTY_QDATA)) {
 		ret = true;
@@ -1552,6 +1554,7 @@ static bool __quota_flush_pending(struct f2fs_sb_info *sbi)
  */
 static int block_operations(struct f2fs_sb_info *sbi)
 {
+	bool cleared = false;
 	int err = 0, cnt = 0;
 
 	/*
@@ -1561,7 +1564,7 @@ static int block_operations(struct f2fs_sb_info *sbi)
 
 retry_flush_quotas:
 	f2fs_lock_all(sbi);
-	if (__need_flush_quota(sbi)) {
+	if (__need_flush_quota(sbi, &cleared)) {
 		bool need_lock = sbi->umount_lock_holder != current;
 
 		if (++cnt > DEFAULT_RETRY_QUOTA_FLUSH_COUNT) {
@@ -1577,6 +1580,8 @@ retry_flush_quotas:
 		} else if (down_read_trylock(&sbi->sb->s_umount)) {
 			f2fs_do_quota_sync(sbi->sb, -1);
 			up_read(&sbi->sb->s_umount);
+		} else if (cleared) {
+			set_sbi_flag(sbi, SBI_QUOTA_NEED_FLUSH);
 		}
 		cond_resched();
 		goto retry_flush_quotas;
